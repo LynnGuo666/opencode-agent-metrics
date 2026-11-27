@@ -1,5 +1,9 @@
 # opencode-agent-metrics
 
+[![npm version](https://img.shields.io/npm/v/opencode-agent-metrics.svg)](https://www.npmjs.com/package/opencode-agent-metrics)
+[![CI](https://github.com/LynnGuo666/opencode-agent-metrics/actions/workflows/ci.yml/badge.svg)](https://github.com/LynnGuo666/opencode-agent-metrics/actions/workflows/ci.yml)
+[![License](https://img.shields.io/npm/l/opencode-agent-metrics.svg)](./LICENSE)
+
 > Session observability HUD for OpenCode Desktop.
 
 `opencode-agent-metrics` is an **Agent Runtime Observability** plugin. It keeps latency, throughput, cache efficiency, token usage, and SubAgent activity visible above the composer, so you can understand how a session is running without leaving the conversation.
