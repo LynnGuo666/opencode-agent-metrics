@@ -1,0 +1,58 @@
+{
+  "name": "opencode-agent-metrics",
+  "version": "1.0.0",
+  "description": "OpenCode Desktop plugin for session duration, generation speed, cache hit rate, token usage, and SubAgent metrics.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/LynnGuo666/opencode-agent-metrics#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LynnGuo666/opencode-agent-metrics.git"
+  },
+  "bugs": {
+    "url": "https://github.com/LynnGuo666/opencode-agent-metrics/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "desktop",
+    "metrics",
+    "tokens",
+    "cache",
+    "subagent"
+  ],
+  "exports": {
+    ".": "./index.ts",
+    "./gui-experimental": "./gui-experimental.cjs"
+  },
+  "files": [
+    "index.ts",
+    "src",
+    "gui-experimental.cjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "vite build",
+    "watch": "vite build --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@opencode/plugin": ">=2.4.2 <3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "solid-js": "^1.9.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.0.0",
+    "vite-plugin-solid": "^2.11.0"
+  }
+}
