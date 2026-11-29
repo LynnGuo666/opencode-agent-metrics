@@ -32,6 +32,8 @@ import {
 } from "./metrics"
 
 const TICK_MS = 200
+const MIN_LIVE_ESTIMATE_TOKENS = 200
+const MIN_LIVE_ESTIMATE_MS = 500
 
 const pillStyles = `
 [data-slot="session-plugin-pill"] {
@@ -379,8 +381,11 @@ export default Plugin.define({
         if (!message || message.type !== "assistant") continue
         const firstTokenAt = live.firstTokenAt ?? message.time.firstToken ?? entry.metrics.firstTokenAt
         if (firstTokenAt === undefined || currentNow <= firstTokenAt) continue
-        liveGenerated += estimateTokens(contentText(message))
-        liveStreamMs += currentNow - firstTokenAt
+        const estimatedTokens = estimateTokens(contentText(message))
+        const estimatedStreamMs = currentNow - firstTokenAt
+        if (estimatedTokens < MIN_LIVE_ESTIMATE_TOKENS || estimatedStreamMs < MIN_LIVE_ESTIMATE_MS) continue
+        liveGenerated += estimatedTokens
+        liveStreamMs += estimatedStreamMs
         hasLiveEstimate = true
       }
 

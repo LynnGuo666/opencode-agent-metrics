@@ -64,7 +64,7 @@ The duration and speed icons turn orange while any session in the family is runn
 ## Metric definitions
 
 - **Duration**: `main Agent completed time + SubAgent completed time + current turn time`
-- **Speed**: `(output + reasoning tokens) / streaming time`
+- **Speed**: `(output + reasoning tokens) / streaming time`. Live estimates are suppressed for very short samples (under 200 estimated tokens or 500 ms) to avoid unstable values; the exact speed appears when the step ends.
 - **Cache hit rate**: `cache.read / (input + cache.read + cache.write)`
 - **Total tokens**: `input + output + reasoning + cache.read + cache.write`
 

@@ -1,6 +1,6 @@
 {
   "name": "opencode-agent-metrics",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "OpenCode Desktop plugin for session duration, generation speed, cache hit rate, token usage, and SubAgent metrics.",
   "type": "module",
   "license": "MIT",

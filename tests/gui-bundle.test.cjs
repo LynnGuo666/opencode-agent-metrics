@@ -193,8 +193,8 @@ test("GUI bundle tracks a live execution and replaces the estimate with exact us
   messages.push(assistantMessage("msg_live", base + 100))
   plugin.tick()
   const live = await readyShow(plugin, input)
-  assert.match(live.label, /^1\.\d+s \(1\.\d+s\) · ~[\d.]+ tok\/s \(~?[\d.]+ tok\/s\)/)
-  assert.match(plugin.pill("speed").show(input).rows.find((row) => row.id === "speed").detail, /tok\/s/)
+  assert.match(live.label, /^1\.\d+s \(1\.\d+s\) · — tok\/s \(— tok\/s\)/)
+  assert.equal(plugin.pill("speed").show(input).rows.find((row) => row.id === "speed").detail, "—")
   assert.equal(plugin.pill("duration").show(input).tone, "warning")
   assert.equal(plugin.pill("speed").show(input).tone, "warning")
 
@@ -206,6 +206,28 @@ test("GUI bundle tracks a live execution and replaces the estimate with exact us
   assert.equal(plugin.pill("duration").show(input).tone, undefined)
   assert.equal(plugin.pill("speed").show(input).tone, undefined)
   assert.equal(plugin.pill("speed").show(input).rows.find((row) => row.id === "turn-speed").detail, "238 tok/s")
+  for (const cleanup of plugin.cleanups) cleanup()
+})
+
+test("long live requests show an estimated speed after the safety threshold", async () => {
+  const messages = []
+  const server = makeServer(messages)
+  const plugin = setup(server)
+  const input = { session: { key: "sidecar\nses_1", id: "ses_1", server } }
+  const base = Date.now() - 1_000
+  const event = (type, offset, data) => server.emit(type, { type, created: base + offset, data })
+
+  event("session.execution.started", 0, { sessionID: "ses_1" })
+  event("session.step.started", 100, { sessionID: "ses_1", assistantMessageID: "msg_long", started: base + 100 })
+  event("session.step.first-token", 500, { sessionID: "ses_1", assistantMessageID: "msg_long" })
+  const message = assistantMessage("msg_long", base + 100)
+  message.content = [{ type: "text", text: "token ".repeat(200) }]
+  messages.push(message)
+  plugin.tick()
+
+  const live = await readyShow(plugin, input)
+  assert.match(live.label, /~/)
+  assert.notEqual(plugin.pill("speed").show(input).rows.find((row) => row.id === "speed").detail, "—")
   for (const cleanup of plugin.cleanups) cleanup()
 })
 
