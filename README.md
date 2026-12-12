@@ -16,6 +16,8 @@ The plugin adds three compact composer pills for:
 
 The pills sit in the status row above the composer, near the model and reasoning controls. Each pill opens its own concise detail menu.
 
+The interface follows OpenCode's reactive interface-language setting automatically. German (`de`), English (`en`), and the existing Chinese (`zh`) translation are supported; other languages fall back to English.
+
 ## Install
 
 Requires OpenCode Desktop V2.4.2 or newer.

@@ -6,7 +6,7 @@ const vm = require("node:vm")
 
 const bundlePath = path.join(__dirname, "..", "gui-experimental.cjs")
 
-function loadPlugin() {
+function loadPlugin(language = "zh-CN") {
   const cleanups = []
   let tick = () => {}
   const solid = {
@@ -92,11 +92,12 @@ function makeServer(messages = []) {
   return server
 }
 
-function setup(server) {
+function setup(server, language) {
   const pills = []
-  const { definition, cleanups, tick } = loadPlugin()
+  const { definition, cleanups, tick } = loadPlugin(language)
   definition.setup({
     icons: { clock: "clock" },
+    locale: { locale: () => language ?? "zh-CN" },
     servers: {
       list: () => ["sidecar"],
       get: () => server,
@@ -125,6 +126,21 @@ function setup(server) {
     tick,
   }
 }
+
+test("GUI uses desktop language and falls back to English when unsupported", async () => {
+  const server = makeServer([assistantMessage("msg_1", Date.now() - 10_000)])
+  const input = { session: { key: "sidecar\nses_1", id: "ses_1", server } }
+  const german = setup(server, "de-DE")
+  const germanView = await readyShow(german, input)
+  assert.equal(german.pill("duration").show(input).rows[0].label, "Gesamtdauer")
+  assert.match(germanView.label, /Cache$/)
+  for (const cleanup of german.cleanups) cleanup()
+
+  const english = setup(server, "fr-FR")
+  await readyShow(english, input)
+  assert.equal(english.pill("duration").show(input).rows[0].label, "Total duration")
+  for (const cleanup of english.cleanups) cleanup()
+})
 
 async function settle() {
   await new Promise((resolve) => setImmediate(resolve))

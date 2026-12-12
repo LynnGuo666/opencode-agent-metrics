@@ -30,6 +30,7 @@ import {
   type TokenUsage,
   type TurnMetrics,
 } from "./metrics"
+import { getMessages } from "./i18n"
 
 const TICK_MS = 200
 const MIN_LIVE_ESTIMATE_TOKENS = 200
@@ -407,6 +408,7 @@ export default Plugin.define({
 
     const metricsView = (session: MountedSession) => {
       revision()
+      const t = getMessages(ctx.locale.locale())
       const aggregate = aggregateMetrics(session)
       if (!aggregate) return undefined
       const current = aggregate.metrics
@@ -431,87 +433,87 @@ export default Plugin.define({
       const timeRows = [
         {
           id: "duration",
-          label: "累计耗时",
+          label: t.duration,
           icon: ctx.icons.clock,
           detail: formatDuration(duration),
         },
         {
           id: "current-turn",
-          label: "本轮耗时",
+          label: t.currentTurn,
           icon: ctx.icons.clock,
           detail: formatDuration(currentDuration),
         },
         {
           id: "main-agent-time",
-          label: "主 Agent 耗时",
+          label: t.mainAgentTime,
           icon: "brain" as const,
           detail: formatDuration(aggregate.mainAgentDuration),
         },
         {
           id: "subagent-time",
-          label: "SubAgent 耗时",
+          label: t.subagentTime,
           icon: "brain" as const,
           detail: formatDuration(aggregate.subagentDuration),
         },
         {
           id: "subagent-count",
-          label: "SubAgent 数量",
+          label: t.subagentCount,
           icon: "brain" as const,
-          detail: `${aggregate.subagentCount} 个`,
+          detail: t.subagentCountValue(aggregate.subagentCount),
         },
         {
           id: "compactions",
-          label: "压缩次数",
+          label: t.compactions,
           icon: "server" as const,
-          detail: `${current.totals.compactions} 次`,
+          detail: t.count(current.totals.compactions),
         },
       ]
 
       const speedRows = [
         {
           id: "speed",
-          label: "累计生成速度",
+          label: t.speed,
           icon: "brain" as const,
           detail: speed.session.value === undefined ? "—" : `${formatSpeed(speed.session.value)} tok/s`,
         },
         {
           id: "turn-speed",
-          label: "本轮生成速度",
+          label: t.turnSpeed,
           icon: "brain" as const,
           detail: speed.turn.value === undefined ? "—" : `${formatSpeed(speed.turn.value)} tok/s`,
         },
         {
           id: "generated-tokens",
-          label: "累计生成 Token",
+          label: t.generatedTokens,
           icon: "brain" as const,
           detail: formatTokens(generatedTotal),
         },
         {
           id: "total-tokens",
-          label: "总 Token 数",
+          label: t.totalTokens,
           detail: formatTokens(totalTokens),
         },
         {
           id: "output-tokens",
-          label: "累计输出 Token",
+          label: t.outputTokens,
           detail: formatTokens(current.totals.output),
         },
         {
           id: "reasoning-tokens",
-          label: "累计推理 Token",
+          label: t.reasoningTokens,
           detail: formatTokens(current.totals.reasoning),
         },
         {
           id: "speed-calls",
-          label: "模型调用",
-          detail: `${current.totals.steps} 次`,
+          label: t.modelCalls,
+          detail: t.count(current.totals.steps),
         },
       ]
 
       const cacheRows = [
         {
           id: "cache",
-          label: "缓存命中率",
+          label: t.cacheHitRate,
           icon: "server" as const,
           tone: cacheTone(cacheRate),
           detail: totalInput > 0
@@ -520,45 +522,45 @@ export default Plugin.define({
         },
         {
           id: "cache-read",
-          label: "缓存读取",
+          label: t.cacheRead,
           icon: "server" as const,
           detail: formatTokens(current.totals.cacheRead),
         },
         {
           id: "cache-write",
-          label: "缓存写入",
+          label: t.cacheWrite,
           icon: "server" as const,
           detail: formatTokens(current.totals.cacheWrite),
         },
         {
           id: "fresh-input",
-          label: "新增输入",
+          label: t.freshInput,
           detail: formatTokens(current.totals.input),
         },
         {
           id: "total-input",
-          label: "总输入",
+          label: t.totalInput,
           detail: formatTokens(totalInput),
         },
         {
           id: "cache-miss",
-          label: "缓存未命中率",
+          label: t.cacheMissRate,
           detail: formatPercent(cacheMissRate, 1),
         },
         {
           id: "cache-read-write",
-          label: "缓存读取占比",
+          label: t.cacheReadShare,
           detail: formatPercent(cacheReadWriteRate, 1),
         },
         {
           id: "average-input",
-          label: "平均输入/次",
+          label: t.averageInput,
           detail: averageInput === undefined ? "—" : formatTokens(averageInput),
         },
         {
           id: "cache-calls",
-          label: "模型调用",
-          detail: `${current.totals.steps} 次`,
+          label: t.modelCalls,
+          detail: t.count(current.totals.steps),
         },
       ]
 
@@ -569,13 +571,13 @@ export default Plugin.define({
           ? `${formatDuration(currentDuration)} (${formatDuration(duration)})`
           : formatDuration(duration),
         speed: current.running ? `${turnSpeedLabel} (${sessionSpeedLabel})` : sessionSpeedLabel,
-        cache: `${formatPercent(cacheRate, 1)} 缓存`,
+        cache: `${formatPercent(cacheRate, 1)} ${t.cache}`,
         cacheTone: cacheTone(cacheRate),
         running: current.running,
         loading: false as const,
-        timeTitle: current.running ? `本轮 ${formatDuration(currentDuration)} · 累计 ${formatDuration(duration)}` : "累计耗时",
-        speedTitle: current.running ? `本轮 ${turnSpeedLabel} · 累计 ${sessionSpeedLabel}` : "累计速度",
-        cacheTitle: "缓存率",
+        timeTitle: current.running ? `${t.current} ${formatDuration(currentDuration)} · ${t.cumulative} ${formatDuration(duration)}` : t.duration,
+        speedTitle: current.running ? `${t.current} ${turnSpeedLabel} · ${t.cumulative} ${sessionSpeedLabel}` : t.speed,
+        cacheTitle: t.cacheRate,
         timeRows,
         speedRows,
         cacheRows,
@@ -589,7 +591,8 @@ export default Plugin.define({
         const view = metricsView(input.session)
         if (!view) return undefined
         if (view.loading) {
-          return { label: `读取历史中… ${view.progress}%`, icon: ctx.icons.clock, tone: "warning" as const, title: "正在读取完整会话历史" }
+          const t = getMessages(ctx.locale.locale())
+          return { label: `${t.loading} ${view.progress}%`, icon: ctx.icons.clock, tone: "warning" as const, title: t.loadingTitle }
         }
         return { label: view.duration, icon: ctx.icons.clock, tone: view.running ? "warning" : undefined, title: view.timeTitle, rows: view.timeRows }
       },
