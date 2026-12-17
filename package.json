@@ -23,12 +23,12 @@
   ],
   "exports": {
     ".": "./index.ts",
-    "./gui-experimental": "./gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "index.ts",
     "src",
-    "gui-experimental.cjs",
+    "gui",
     "README.md",
     "LICENSE"
   ],

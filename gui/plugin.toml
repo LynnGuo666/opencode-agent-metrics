@@ -1,0 +1,5 @@
+id = "agent-metrics"
+name = "Agent Metrics"
+version = "1.0.1"
+contract = "1.15"
+description = "Composer pills for session duration, generation speed, and cache hit rate."
