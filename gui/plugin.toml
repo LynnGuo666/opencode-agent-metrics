@@ -1,6 +1,6 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "agent-metrics"
 name = "Agent Metrics"
-version = "1.0.2"
+version = "1.0.3"
 contract = "1.15"
 description = "Session duration, generation speed, and cache hit rate pills above the composer"

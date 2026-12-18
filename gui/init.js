@@ -216,6 +216,20 @@ module.exports = plugin.defineWindow((ctx) => {
       };
     }
     if (typeof message.cost === "number") out.cost = message.cost;
+    if (message.type === "assistant" && Array.isArray(message.content)) {
+      let chars = 0;
+      let known = true;
+      for (const part of message.content) {
+        if (part && part.type === "reasoning" && typeof part.text === "string") {
+          if (part.text.includes("[redacted:reasoning:")) {
+            known = false;
+            break;
+          }
+          chars += part.text.length;
+        }
+      }
+      if (known) out.visibleReasoningChars = chars;
+    }
     // Live text estimate only needs an unfinished assistant message's text/reasoning parts.
     if (message.type === "assistant" && out.time && out.time.completed === undefined && Array.isArray(message.content)) {
       const parts = [];
@@ -470,6 +484,11 @@ module.exports = plugin.defineWindow((ctx) => {
     return { serverKey, sessionId, key: keyOf(serverKey, sessionId), data: event.data };
   }
 
+  function eventTime(target, fallback) {
+    const created = target && target.data ? target.data.eventCreated : undefined;
+    return typeof created === "number" && Number.isFinite(created) ? created : fallback;
+  }
+
   function subscribe(type, handler) {
     Server.OnEvent(type, { server: "*" }).Connect(handler);
   }
@@ -477,7 +496,7 @@ module.exports = plugin.defineWindow((ctx) => {
   subscribe("session.execution.started", (event) => {
     const target = eventTarget(event);
     if (!target) return;
-    const time = nowMs();
+    const time = eventTime(target, nowMs());
     liveSteps.delete(target.key);
     metrics.set(target.key, fmt.beginExecution(ensureHistory(target.serverKey, target.sessionId, time), time));
     changed.Fire();
@@ -488,12 +507,17 @@ module.exports = plugin.defineWindow((ctx) => {
   subscribe("session.step.started", (event) => {
     const target = eventTarget(event);
     if (!target) return;
-    const started = typeof target.data.started === "number" ? target.data.started : nowMs();
+    const started = typeof target.data.started === "number"
+      ? target.data.started
+      : eventTime(target, nowMs());
     ensureHistory(target.serverKey, target.sessionId, started);
     liveSteps.set(target.key, {
       assistantMessageID: target.data.assistantMessageID,
       startedAt: started,
+      firstTokenAt: undefined,
+      streamedAt: undefined,
       text: "",
+      reasoningChars: 0,
     });
     updateMetric(target.key, (current) => fmt.beginStep(current, started));
   });
@@ -501,7 +525,7 @@ module.exports = plugin.defineWindow((ctx) => {
   subscribe("session.step.first-token", (event) => {
     const target = eventTarget(event);
     if (!target) return;
-    const time = nowMs();
+    const time = eventTime(target, nowMs());
     const message = messageFor(target.key, target.data.assistantMessageID);
     const before = message && message.type === "assistant" ? message.time.created : time;
     const current = ensureHistory(target.serverKey, target.sessionId, before);
@@ -509,19 +533,42 @@ module.exports = plugin.defineWindow((ctx) => {
       liveSteps.set(target.key, {
         assistantMessageID: target.data.assistantMessageID,
         startedAt: message.time.created,
+        firstTokenAt: undefined,
+        streamedAt: message.time.streamed,
         text: "",
+        reasoningChars: undefined,
       });
       updateMetric(target.key, (value) => fmt.beginStep(value, message.time.created));
     }
     const live = liveSteps.get(target.key);
     if (live) live.firstTokenAt = time;
-    updateMetric(target.key, (value) => fmt.markFirstToken(value, time));
+    const createdForTtft = live && typeof live.startedAt === "number"
+      ? live.startedAt
+      : message && message.type === "assistant" && typeof message.time.created === "number"
+        ? message.time.created
+        : undefined;
+    updateMetric(target.key, (value) => {
+      let next = fmt.markFirstToken(value, time);
+      if (value.turnTotals.steps === 0 && next.ttftMs === undefined && typeof createdForTtft === "number") {
+        next = { ...next, ttftMs: Math.max(0, time - createdForTtft) };
+      }
+      return next;
+    });
+  });
+
+  subscribe("session.step.streamed", (event) => {
+    const target = eventTarget(event);
+    if (!target) return;
+    const live = liveSteps.get(target.key);
+    if (live && live.assistantMessageID === target.data.assistantMessageID) {
+      live.streamedAt = eventTime(target, nowMs());
+    }
   });
 
   subscribe("session.step.ended", (event) => {
     const target = eventTarget(event);
     if (!target) return;
-    const time = nowMs();
+    const time = eventTime(target, nowMs());
     const message = messageFor(target.key, target.data.assistantMessageID);
     const before = message && message.type === "assistant" ? message.time.created : time;
     const current = ensureHistory(target.serverKey, target.sessionId, before);
@@ -530,17 +577,40 @@ module.exports = plugin.defineWindow((ctx) => {
         assistantMessageID: target.data.assistantMessageID,
         startedAt: message.time.created,
         firstTokenAt: message.time.firstToken,
+        streamedAt: message.time.streamed,
         text: "",
+        reasoningChars: undefined,
       });
       updateMetric(target.key, (value) => fmt.beginStep(value, message.time.created));
     }
     const live = liveSteps.get(target.key);
+    const created = live && typeof live.startedAt === "number"
+      ? live.startedAt
+      : message && message.type === "assistant" && typeof message.time.created === "number"
+        ? message.time.created
+        : time;
     const firstToken =
-      (live ? live.firstTokenAt : undefined) ??
-      (message && message.type === "assistant" ? message.time.firstToken : undefined);
-    updateMetric(target.key, (value) =>
-      fmt.completeStep(value, time, target.data.tokens, firstToken, target.data.cost)
-    );
+      live && typeof live.firstTokenAt === "number"
+        ? live.firstTokenAt
+        : message && message.type === "assistant" ? message.time.firstToken : undefined;
+    const streamed =
+      live && typeof live.streamedAt === "number"
+        ? live.streamedAt
+        : message && message.type === "assistant" && typeof message.time.streamed === "number"
+          ? message.time.streamed
+          : time;
+    const visibleReasoning =
+      live && typeof live.reasoningChars === "number"
+        ? live.reasoningChars
+        : message ? message.visibleReasoningChars : undefined;
+    const streamMs = fmt.streamDurationMs(created, firstToken, streamed, target.data.tokens, visibleReasoning);
+    updateMetric(target.key, (value) => {
+      let next = fmt.completeStep(value, time, target.data.tokens, firstToken, target.data.cost, streamMs);
+      if (value.turnTotals.steps === 0 && next.ttftMs === undefined && typeof firstToken === "number") {
+        next = { ...next, ttftMs: Math.max(0, firstToken - created) };
+      }
+      return next;
+    });
     liveSteps.delete(target.key);
   });
 
@@ -558,7 +628,7 @@ module.exports = plugin.defineWindow((ctx) => {
   function finishExecution(event, outcome) {
     const target = eventTarget(event);
     if (!target) return;
-    const time = nowMs();
+    const time = eventTime(target, nowMs());
     liveSteps.delete(target.key);
     updateMetric(target.key, (current) => fmt.finishExecution(current, time, outcome));
     reloadHistorySilent(target.serverKey, target.sessionId);
@@ -588,15 +658,17 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire();
   });
 
-  function onDelta(event) {
+  function onDelta(event, reasoning) {
     const target = eventTarget(event);
     if (!target) return;
     const live = liveSteps.get(target.key);
     if (!live || live.assistantMessageID !== target.data.assistantMessageID) return;
-    if (typeof target.data.delta === "string") live.text = (live.text || "") + target.data.delta;
+    if (typeof target.data.delta !== "string") return;
+    live.text = (live.text || "") + target.data.delta;
+    if (reasoning) live.reasoningChars = (live.reasoningChars || 0) + target.data.delta.length;
   }
-  subscribe("session.text.delta", onDelta);
-  subscribe("session.reasoning.delta", onDelta);
+  subscribe("session.text.delta", (event) => onDelta(event, false));
+  subscribe("session.reasoning.delta", (event) => onDelta(event, true));
 
   subscribe("session.created", () => {
     families.clear();
@@ -625,10 +697,15 @@ module.exports = plugin.defineWindow((ctx) => {
       const key = keyOf(serverKey, id);
       const current = metrics.get(key);
       let perSession = current;
-      if (!current || !current.running) {
-        const cutoff = current
-          ? current.endedAt ?? current.lastStep?.endedAt ?? Number.NEGATIVE_INFINITY
-          : Number.NEGATIVE_INFINITY;
+      if (!current) {
+        const entry = messages.get(key);
+        if (entry && entry.loaded) {
+          const all = Array.from(entry.list.values());
+          perSession = fmt.metricsFromAssistantMessages(all);
+          if (perSession) metrics.set(key, perSession);
+        }
+      } else if (!current.running) {
+        const cutoff = current.endedAt ?? current.lastStep?.endedAt ?? Number.NEGATIVE_INFINITY;
         const entry = messages.get(key);
         let restored;
         if (entry && entry.loaded) {
@@ -645,7 +722,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }
           }
           list.sort((a, b) => a.time.completed - b.time.completed);
-          restored = fmt.metricsFromAssistantMessages(list);
+          if (list.length > 0) restored = fmt.metricsFromAssistantMessages(list);
         }
         perSession = fmt.mergeMetrics(current, restored);
         if (perSession) metrics.set(key, perSession);
@@ -724,7 +801,9 @@ module.exports = plugin.defineWindow((ctx) => {
         entry.metrics.firstTokenAt;
       if (firstTokenAt === undefined || currentNow <= firstTokenAt) continue;
       const estimatedTokens = fmt.estimateTokens(liveText);
-      const estimatedStreamMs = currentNow - firstTokenAt;
+      const estimatedStreamMs = typeof live.streamedAt === "number" && live.streamedAt > firstTokenAt
+        ? live.streamedAt - firstTokenAt
+        : currentNow - firstTokenAt;
       if (estimatedTokens < MIN_LIVE_ESTIMATE_TOKENS || estimatedStreamMs < MIN_LIVE_ESTIMATE_MS) continue;
       liveGenerated += estimatedTokens;
       liveStreamMs += estimatedStreamMs;
@@ -765,29 +844,57 @@ module.exports = plugin.defineWindow((ctx) => {
     const totalInput = current.totals.input + current.totals.cacheRead + current.totals.cacheWrite;
     const generatedTotal = current.totals.output + current.totals.reasoning;
     const totalTokens = totalInput + generatedTotal;
-    const averageInput = current.totals.steps > 0 ? totalInput / current.totals.steps : undefined;
-    const cacheMissRate = cacheRate === undefined ? undefined : 1 - cacheRate;
-    const cacheReadWriteRate = current.totals.cacheRead + current.totals.cacheWrite > 0
-      ? current.totals.cacheRead / (current.totals.cacheRead + current.totals.cacheWrite)
-      : undefined;
+    const missTokens = current.totals.input + current.totals.cacheWrite;
+    const mainEntry = aggregate.entries.find((entry) => entry.id === sessionId);
+    const ttftMs = mainEntry && mainEntry.metrics && mainEntry.metrics.ttftMs !== undefined
+      ? mainEntry.metrics.ttftMs
+      : current.ttftMs;
 
     const timeRows = [
+      {
+        id: "current-turn",
+        label: "本轮耗时",
+        icon: ICON_CLOCK,
+        detail: current.running ? fmt.formatDuration(currentDuration) : "—",
+      },
       { id: "duration", label: "累计耗时", icon: ICON_CLOCK, detail: fmt.formatDuration(duration) },
-      { id: "current-turn", label: "本轮耗时", icon: ICON_CLOCK, detail: fmt.formatDuration(currentDuration) },
       { id: "main-agent-time", label: "主 Agent 耗时", icon: ICON_BRAIN, detail: fmt.formatDuration(aggregate.mainAgentDuration) },
-      { id: "subagent-time", label: "SubAgent 耗时", icon: ICON_BRAIN, detail: fmt.formatDuration(aggregate.subagentDuration) },
-      { id: "subagent-count", label: "SubAgent 数量", icon: ICON_BRAIN, detail: `${aggregate.subagentCount} 个` },
-      { id: "compactions", label: "压缩次数", icon: ICON_SERVER, detail: `${current.totals.compactions} 次` },
     ];
+    if (aggregate.subagentCount > 0) {
+      timeRows.push({
+        id: "subagent-time",
+        label: "SubAgent 耗时/数量",
+        icon: ICON_BRAIN,
+        detail: `${fmt.formatDuration(aggregate.subagentDuration)}/${aggregate.subagentCount} 个`,
+      });
+    }
+    if (current.totals.compactions > 0) {
+      timeRows.push({
+        id: "compactions",
+        label: "压缩次数",
+        icon: ICON_SERVER,
+        detail: `${current.totals.compactions} 次`,
+      });
+    }
 
     const speedRows = [
-      { id: "speed", label: "累计生成速度", icon: ICON_BRAIN, detail: speed.session.value === undefined ? "—" : `${fmt.formatSpeed(speed.session.value)} tok/s` },
-      { id: "turn-speed", label: "本轮生成速度", icon: ICON_BRAIN, detail: speed.turn.value === undefined ? "—" : `${fmt.formatSpeed(speed.turn.value)} tok/s` },
-      { id: "generated-tokens", label: "累计生成 Token", icon: ICON_BRAIN, detail: fmt.formatTokens(generatedTotal) },
-      { id: "total-tokens", label: "总 Token 数", detail: fmt.formatTokens(totalTokens) },
-      { id: "output-tokens", label: "累计输出 Token", detail: fmt.formatTokens(current.totals.output) },
-      { id: "reasoning-tokens", label: "累计推理 Token", detail: fmt.formatTokens(current.totals.reasoning) },
-      { id: "speed-calls", label: "模型调用", detail: `${current.totals.steps} 次` },
+      {
+        id: "turn-speed",
+        label: "本轮生成速度",
+        icon: ICON_BRAIN,
+        detail: speed.turn.value === undefined
+          ? "—"
+          : `${speed.turn.estimated ? "~" : ""}${fmt.formatSpeed(speed.turn.value)} tok/s`,
+      },
+      {
+        id: "speed",
+        label: "累计生成速度",
+        icon: ICON_BRAIN,
+        detail: speed.session.value === undefined
+          ? "—"
+          : `${speed.session.estimated ? "~" : ""}${fmt.formatSpeed(speed.session.value)} tok/s`,
+      },
+      { id: "ttft", label: "首次响应（TTFT）", icon: ICON_CLOCK, detail: fmt.formatTtft(ttftMs) },
     ];
 
     const cacheRows = [
@@ -796,16 +903,14 @@ module.exports = plugin.defineWindow((ctx) => {
         label: "缓存命中率",
         icon: ICON_SERVER,
         tone: cacheTone(cacheRate),
-        detail: totalInput > 0 ? `${fmt.formatTokens(current.totals.cacheRead)} / ${fmt.formatTokens(totalInput)}` : "—",
+        detail: fmt.formatPercent(cacheRate, 1),
       },
-      { id: "cache-read", label: "缓存读取", icon: ICON_SERVER, detail: fmt.formatTokens(current.totals.cacheRead) },
-      { id: "cache-write", label: "缓存写入", icon: ICON_SERVER, detail: fmt.formatTokens(current.totals.cacheWrite) },
-      { id: "fresh-input", label: "新增输入", detail: fmt.formatTokens(current.totals.input) },
-      { id: "total-input", label: "总输入", detail: fmt.formatTokens(totalInput) },
-      { id: "cache-miss", label: "缓存未命中率", detail: fmt.formatPercent(cacheMissRate, 1) },
-      { id: "cache-read-write", label: "缓存读取占比", detail: fmt.formatPercent(cacheReadWriteRate, 1) },
-      { id: "average-input", label: "平均输入/次", detail: averageInput === undefined ? "—" : fmt.formatTokens(averageInput) },
-      { id: "cache-calls", label: "模型调用", detail: `${current.totals.steps} 次` },
+      { id: "total-tokens", label: "累计 Token 数", detail: fmt.formatTokens(totalTokens) },
+      {
+        id: "token-split",
+        label: "命中缓存/未命中缓存/输出",
+        detail: `${fmt.formatTokens(current.totals.cacheRead)}/${fmt.formatTokens(missTokens)}/${fmt.formatTokens(generatedTotal)}`,
+      },
     ];
 
     const sessionSpeedLabel = `${speed.session.estimated ? "~" : ""}${fmt.formatSpeed(speed.session.value)} tok/s`;
@@ -826,6 +931,8 @@ module.exports = plugin.defineWindow((ctx) => {
         ? `本轮 ${turnSpeedLabel} · 累计 ${sessionSpeedLabel}`
         : "累计速度",
       cacheTitle: "缓存率",
+      timeMenuTitle: "耗时",
+      speedMenuTitle: "速度",
       timeRows,
       speedRows,
       cacheRows,
@@ -878,7 +985,7 @@ module.exports = plugin.defineWindow((ctx) => {
       return view.Memo(`metrics-duration-menu-${props.sessionId}`, `${props.sessionId}:${changed.Version()}`, () => {
         const current = metricsView(props.sessionId);
         if (!current || current.loading) return null;
-        return ui.col({ key: "metrics-menu", w: "full" }, menuNodes(current.timeTitle, current.timeRows));
+        return ui.col({ key: "metrics-menu", w: "full" }, menuNodes(current.timeMenuTitle, current.timeRows));
       });
     },
   });
@@ -902,7 +1009,7 @@ module.exports = plugin.defineWindow((ctx) => {
       return view.Memo(`metrics-speed-menu-${props.sessionId}`, `${props.sessionId}:${changed.Version()}`, () => {
         const current = metricsView(props.sessionId);
         if (!current || current.loading) return null;
-        return ui.col({ key: "metrics-menu", w: "full" }, menuNodes(current.speedTitle, current.speedRows));
+        return ui.col({ key: "metrics-menu", w: "full" }, menuNodes(current.speedMenuTitle, current.speedRows));
       });
     },
   });

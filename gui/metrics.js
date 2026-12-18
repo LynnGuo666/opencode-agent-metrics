@@ -37,6 +37,7 @@ function beginExecution(metrics, startedAt) {
     outcome: undefined,
     stepStartedAt: undefined,
     firstTokenAt: undefined,
+    ttftMs: undefined,
     turnTotals: emptyTotals(),
   };
 }
@@ -58,7 +59,7 @@ function markFirstToken(metrics, firstTokenAt) {
   return { ...metrics, firstTokenAt };
 }
 
-function completeStep(metrics, endedAt, tokens, firstTokenAt, cost = 0) {
+function completeStep(metrics, endedAt, tokens, firstTokenAt, cost = 0, streamMsOverride = undefined) {
   if (metrics.stepStartedAt === undefined) return metrics;
   const streamStart = firstTokenAt ?? metrics.firstTokenAt ?? metrics.stepStartedAt;
   const step = {
@@ -66,7 +67,9 @@ function completeStep(metrics, endedAt, tokens, firstTokenAt, cost = 0) {
     endedAt,
     tokens,
     cost,
-    streamMs: Math.max(0, endedAt - streamStart),
+    streamMs: typeof streamMsOverride === "number" && Number.isFinite(streamMsOverride)
+      ? Math.max(0, streamMsOverride)
+      : Math.max(0, endedAt - streamStart),
   };
   return {
     ...metrics,
@@ -134,6 +137,7 @@ function mergeMetrics(current, restored) {
     totalMs: current.totalMs + restored.totalMs,
     historyEstimated: current.historyEstimated || restored.historyEstimated,
     startedAt: Number.isFinite(startedAt) ? startedAt : undefined,
+    ttftMs: current.ttftMs ?? restored.ttftMs,
     endedAt: running ? undefined : currentEnded >= restoredEnded ? current.endedAt : restored.endedAt,
     outcome: running ? undefined : currentEnded >= restoredEnded ? current.outcome : restored.outcome,
     lastStep: (current.lastStep?.endedAt ?? 0) >= (restored.lastStep?.endedAt ?? 0)
@@ -172,12 +176,15 @@ function mergeCompleteHistory(current, restored) {
 
   const currentEnded = current.endedAt ?? 0;
   const restoredEnded = restored.endedAt ?? 0;
+  const useRestoredTotals = !current.running && restored.totals.steps >= current.totals.steps;
+  const useRestoredTurn = !current.running && restored.turnTotals.steps > 0;
   return {
     ...current,
     running: current.running,
     totalMs: Math.max(current.totalMs, restored.totalMs),
     historyEstimated: true,
     startedAt: current.startedAt ?? restored.startedAt,
+    ttftMs: current.running ? current.ttftMs : restored.ttftMs ?? current.ttftMs,
     endedAt: current.running ? undefined : currentEnded >= restoredEnded ? current.endedAt : restored.endedAt,
     outcome: current.running ? undefined : currentEnded >= restoredEnded ? current.outcome : restored.outcome,
     lastStep: (current.lastStep?.endedAt ?? 0) >= (restored.lastStep?.endedAt ?? 0)
@@ -190,12 +197,16 @@ function mergeCompleteHistory(current, restored) {
       reasoning: Math.max(current.totals.reasoning, restored.totals.reasoning),
       cacheRead: Math.max(current.totals.cacheRead, restored.totals.cacheRead),
       cacheWrite: Math.max(current.totals.cacheWrite, restored.totals.cacheWrite),
-      streamMs: Math.max(current.totals.streamMs, restored.totals.streamMs),
+      streamMs: useRestoredTotals
+        ? restored.totals.streamMs
+        : Math.max(current.totals.streamMs, restored.totals.streamMs),
       cost: Math.max(current.totals.cost, restored.totals.cost),
       compactions: Math.max(current.totals.compactions, restored.totals.compactions),
       untimedGenerated: Math.max(current.totals.untimedGenerated, restored.totals.untimedGenerated),
     },
-    turnTotals: current.turnTotals.steps > 0 ? current.turnTotals : restored.turnTotals,
+    turnTotals: current.running
+      ? current.turnTotals
+      : (useRestoredTurn ? restored.turnTotals : current.turnTotals),
   };
 }
 
@@ -212,6 +223,38 @@ function tokensPerSecond(tokens, streamMs) {
 
 function stepSpeed(step) {
   return tokensPerSecond(step?.tokens, step?.streamMs);
+}
+
+const MAX_DECODE_TOKENS_PER_SECOND = 3000;
+
+function tokenCounts(tokens) {
+  const cache = tokens && tokens.cache && typeof tokens.cache === "object" ? tokens.cache : {};
+  return {
+    input: tokens && typeof tokens.input === "number" ? tokens.input : 0,
+    output: tokens && typeof tokens.output === "number" ? tokens.output : 0,
+    reasoning: tokens && typeof tokens.reasoning === "number" ? tokens.reasoning : 0,
+    cacheRead: typeof cache.read === "number" ? cache.read : 0,
+    cacheWrite: typeof cache.write === "number" ? cache.write : 0,
+  };
+}
+
+// OpenCode's tokens-per-second denominator for one step (`opencode-kit` model/turn.rs):
+// time from first token to the end of the provider body, or from request dispatch when the
+// decode window is missing/implausible or the reasoning was hidden.
+function streamDurationMs(created, firstToken, streamed, tokens, visibleReasoningChars) {
+  if (typeof created !== "number" || !Number.isFinite(created)) return undefined;
+  if (typeof streamed !== "number" || !Number.isFinite(streamed)) return undefined;
+  const request = Math.max(0, streamed - created);
+  if (typeof firstToken !== "number" || !Number.isFinite(firstToken)) return request;
+  const decode = Math.max(0, streamed - firstToken);
+  const counts = tokenCounts(tokens);
+  const generated = counts.output + counts.reasoning;
+  const hiddenReasoning = counts.reasoning > 0
+    && typeof visibleReasoningChars === "number"
+    && visibleReasoningChars < counts.reasoning;
+  if (hiddenReasoning) return request;
+  if (generated > (decode / 1000) * MAX_DECODE_TOKENS_PER_SECOND) return request;
+  return decode;
 }
 
 function cacheHitRate(tokens) {
@@ -253,6 +296,11 @@ function formatDuration(ms) {
   return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
+function formatTtft(ms) {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "—";
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`;
+}
+
 function formatSpeed(tokensPerSecondValue) {
   if (tokensPerSecondValue === undefined || !Number.isFinite(tokensPerSecondValue)) return "—";
   return tokensPerSecondValue < 10
@@ -292,6 +340,41 @@ function estimateTokens(text) {
   return cjk + other / 4;
 }
 
+function attributedStreamMs(message) {
+  const time = message.time || {};
+  const streamed = typeof time.streamed === "number" ? time.streamed : time.completed;
+  const ms = streamDurationMs(time.created, time.firstToken, streamed, message.tokens, message.visibleReasoningChars);
+  if (ms !== undefined) return ms;
+  const start = time.firstToken ?? time.created;
+  const end = time.streamed ?? time.completed ?? time.created ?? 0;
+  return Math.max(0, end - (start ?? 0));
+}
+
+function lastTurnStartIndex(messages) {
+  let legacy = true;
+  for (const message of messages) {
+    if (message && message.type === "idle") {
+      legacy = false;
+      break;
+    }
+  }
+  let found = -1;
+  if (legacy) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message && (message.type === "user" || message.type === "synthetic")) return i + 1;
+    }
+    return 0;
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (!message) continue;
+    if (message.type === "idle") return (found >= 0 ? found : i) + 1;
+    if (message.type === "user" || message.type === "synthetic") found = i;
+  }
+  return found >= 0 ? found + 1 : 0;
+}
+
 function metricsFromAssistantMessage(message) {
   return metricsFromAssistantMessages([{ type: "assistant", ...message }]);
 }
@@ -308,15 +391,16 @@ function metricsFromAssistantMessages(messages) {
     if (!message || !message.time) continue;
     if (message.type === "compaction") {
       if (message.status !== "completed" || !message.tokens) continue;
+      const counts = tokenCounts(message.tokens);
       totals.steps += 1;
-      totals.input += message.tokens.input;
-      totals.output += message.tokens.output;
-      totals.reasoning += message.tokens.reasoning;
-      totals.cacheRead += message.tokens.cache.read;
-      totals.cacheWrite += message.tokens.cache.write;
+      totals.input += counts.input;
+      totals.output += counts.output;
+      totals.reasoning += counts.reasoning;
+      totals.cacheRead += counts.cacheRead;
+      totals.cacheWrite += counts.cacheWrite;
       totals.cost += message.cost ?? 0;
       totals.compactions += 1;
-      totals.untimedGenerated += message.tokens.output + message.tokens.reasoning;
+      totals.untimedGenerated += counts.output + counts.reasoning;
       startedAt ??= message.time.created;
       endedAt = message.time.created;
       hasUsage = true;
@@ -324,37 +408,36 @@ function metricsFromAssistantMessages(messages) {
     }
 
     if (message.type !== "assistant" || !message.tokens) continue;
+    const counts = tokenCounts(message.tokens);
     if (message.time.completed === undefined) {
       totals.steps += 1;
-      totals.input += message.tokens.input;
-      totals.output += message.tokens.output;
-      totals.reasoning += message.tokens.reasoning;
-      totals.cacheRead += message.tokens.cache.read;
-      totals.cacheWrite += message.tokens.cache.write;
+      totals.input += counts.input;
+      totals.output += counts.output;
+      totals.reasoning += counts.reasoning;
+      totals.cacheRead += counts.cacheRead;
+      totals.cacheWrite += counts.cacheWrite;
       totals.cost += message.cost ?? 0;
-      totals.untimedGenerated += message.tokens.output + message.tokens.reasoning;
+      totals.untimedGenerated += counts.output + counts.reasoning;
       startedAt ??= message.time.created;
       endedAt = message.time.streamed ?? message.time.created;
       hasUsage = true;
       continue;
     }
 
-    const streamStart = message.time.firstToken ?? message.time.created;
-    const streamEnd = message.time.streamed ?? message.time.completed;
     const step = {
       startedAt: message.time.created,
       endedAt: message.time.completed,
       tokens: message.tokens,
       cost: message.cost ?? 0,
-      streamMs: Math.max(0, streamEnd - streamStart),
+      streamMs: attributedStreamMs(message),
     };
     totalMs += Math.max(0, message.time.completed - message.time.created);
     totals.steps += 1;
-    totals.input += message.tokens.input;
-    totals.output += message.tokens.output;
-    totals.reasoning += message.tokens.reasoning;
-    totals.cacheRead += message.tokens.cache.read;
-    totals.cacheWrite += message.tokens.cache.write;
+    totals.input += counts.input;
+    totals.output += counts.output;
+    totals.reasoning += counts.reasoning;
+    totals.cacheRead += counts.cacheRead;
+    totals.cacheWrite += counts.cacheWrite;
     totals.streamMs += step.streamMs;
     totals.cost += step.cost;
     startedAt ??= message.time.created;
@@ -364,15 +447,48 @@ function metricsFromAssistantMessages(messages) {
   }
 
   if (!hasUsage || startedAt === undefined || endedAt === undefined) return undefined;
+
+  // Latest turn: same boundary as OpenCode's SessionTurn tokensPerSecond, so "this turn"
+  // and TTFT survive reloads from sanitized history.
+  const turnTotals = emptyTotals();
+  let ttftMs;
+  let turnFirst = false;
+  const turnStart = lastTurnStartIndex(messages);
+  for (let i = turnStart; i < messages.length; i++) {
+    const message = messages[i];
+    if (!message || message.type !== "assistant" || !message.time) continue;
+    if (!turnFirst) {
+      turnFirst = true;
+      if (typeof message.time.firstToken === "number" && typeof message.time.created === "number") {
+        ttftMs = Math.max(0, message.time.firstToken - message.time.created);
+      }
+    }
+    if (!message.tokens) continue;
+    const counts = tokenCounts(message.tokens);
+    turnTotals.steps += 1;
+    turnTotals.input += counts.input;
+    turnTotals.output += counts.output;
+    turnTotals.reasoning += counts.reasoning;
+    turnTotals.cacheRead += counts.cacheRead;
+    turnTotals.cacheWrite += counts.cacheWrite;
+    turnTotals.cost += message.cost ?? 0;
+    if (message.time.completed === undefined) {
+      turnTotals.untimedGenerated += counts.output + counts.reasoning;
+    } else {
+      turnTotals.streamMs += attributedStreamMs(message);
+    }
+  }
+
   return {
     running: false,
     totalMs,
     historyEstimated: true,
     startedAt,
     endedAt,
+    ttftMs,
     lastStep: latest,
     totals,
-    turnTotals: emptyTotals(),
+    turnTotals,
   };
 }
 
@@ -389,12 +505,15 @@ module.exports = {
   generatedTokens,
   tokensPerSecond,
   stepSpeed,
+  tokenCounts,
+  streamDurationMs,
   cacheHitRate,
   sessionSpeed,
   sessionCacheHitRate,
   turnDuration,
   sessionDuration,
   formatDuration,
+  formatTtft,
   formatSpeed,
   formatPercent,
   formatTokens,
